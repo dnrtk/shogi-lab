@@ -298,6 +298,19 @@ svg.crack path{fill:none;stroke:#1a0904;stroke-width:2.2;stroke-linecap:round;st
 .egraph text{font-size:9px;fill:var(--muted);font-family:var(--sans)}
 .egraph .ln{stroke-dasharray:var(--len);stroke-dashoffset:0}
 .gtip{font-size:12px;color:var(--muted);min-height:1.5em;margin-top:2px}
+/* review (感想戦) */
+.tps{display:flex;flex-direction:column;gap:3px;margin-top:6px}
+.tp{display:grid;grid-template-columns:auto 1fr auto;grid-template-areas:"k m v" "k d v";gap:0 10px;align-items:center;text-align:left;background:var(--paper);border:1px solid transparent;border-left:4px solid var(--g-bad);padding:6px 10px}
+.tp.cpu{border-left-color:var(--g-best)}
+.tp:hover{border-color:var(--line-strong)}.tp.on{background:var(--accent-soft);border-color:var(--accent)}
+.tpk{grid-area:k;font-size:11px;font-weight:700;width:5.5em;line-height:1.3}
+.tpm{grid-area:m;font-weight:700;font-family:var(--serif)}.tpd{grid-area:d;font-size:12px;color:var(--muted)}
+.tpv{grid-area:v;font-weight:700;white-space:nowrap}
+.tp .tpv{color:var(--g-bad)}.tp.cpu .tpv{color:var(--g-best)}
+.brb{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;margin-bottom:10px;background:var(--accent-soft);border-left:4px solid var(--accent);font-size:13px}
+.kifu button.br .k{color:var(--accent);font-weight:700}
+.rvbox{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:14px;padding:12px 14px;background:var(--paper);border-left:4px solid var(--shu)}
+.rvbox b{font-family:var(--serif);font-size:16px;display:block}
 @media (max-width:600px){.logo small{display:none}.tabs button{padding:6px 12px}main{padding-top:12px}.panel{padding:16px}.stage{gap:14px}.blist{grid-template-columns:1fr}.seg button{font-size:13px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
@@ -1131,6 +1144,7 @@ function evalLabel(v){if(isMateSc(v))return (v>0?'先手':'後手')+'に詰み�
 const fmtEval=v=>isMateSc(v)?(v>0?'+詰':'−詰'):(v>0?'+':v<0?'−':'±')+Math.abs(Math.round(v));
 const winPct=v=>1/(1+Math.exp(-Math.max(-4000,Math.min(4000,v))/600));
 function startGame(){G.tok++;G.side=G.sidePref===2?(Math.random()<.5?0:1):G.sidePref;G.pos=parseSfen(INITS);G.hist=[];G.pre=null;G.view=null;G.result=null;G.state='play';G.showBest=false;G.th={mine:null,theirs:null};
+  G.main=null;G.branch=null;G.ana=null;G.saved=false;G.newRv=0;
   renderPlay();if(G.side===1)cpuTurn();else userTurn();}
 function lastTo(){return G.hist.length?G.hist[G.hist.length-1].m.to:-1}
 function userTurn(){const tok=G.tok;G.busy=true;G.status='局面を解析中';G.pre=null;G.showBest=false;renderPlay();const sf=toSfen(G.pos);
@@ -1165,19 +1179,83 @@ function cpuTurn(){const tok=G.tok;G.busy=true;G.status=`CPU（${LVN[G.level][0]
       renderPlay(mvInfo(m,mover));PB.checkFx();if(checkEnd())return;userTurn();};
     const wait=Math.max(0,450-(Date.now()-t0));setTimeout(go,wait);});}
 function undo(){if(G.busy)return;let i=-1;for(let k=G.hist.length-1;k>=0;k--)if(G.hist[k].user){i=k;break}if(i<0)return;G.tok++;
-  G.pos=parseSfen(G.hist[i].sfen);G.hist=G.hist.slice(0,i);G.th={mine:null,theirs:null};G.state='play';G.result=null;G.view=null;userTurn();}
+  G.pos=parseSfen(G.hist[i].sfen);G.hist=G.hist.slice(0,i);G.th={mine:null,theirs:null};G.state='play';G.result=null;G.view=null;G.ana=null;G.saved=false;userTurn();}
 function resign(){if(G.state!=='play'||G.busy)return;G.tok++;G.result={winner:G.side^1,why:'投了'};G.state='end';G.showBest=false;renderPlay();}
 function boardState(mv){
   const thr=[];if(G.view===null&&G.state==='play'){const ks=s=>{for(let i=0;i<81;i++)if(G.pos.b[i]===(s===0?8:-8))return i;return -1};
     if(G.th.mine==='th')thr.push(ks(G.side));if(G.th.theirs)thr.push(ks(G.side^1));}
-  const sig=[toSfen(G.pos),G.view,G.showBest,G.state==='play'&&!G.busy,G.side,G.hist.length,thr.join(',')].join('|');
+  const sig=[toSfen(G.pos),G.view,G.showBest,G.state==='play'&&!G.busy,G.side,G.hist.length,thr.join(','),G.ana&&G.ana.r?G.ana.sel:''].join('|');
   if(!mv&&sig===G.bsig)return;G.bsig=sig;
   if(G.view!==null){const h=G.hist[G.view];const p=parseSfen(h.sfen);const ar=[];
-    if(h.best)ar.push({from:h.best.from,to:h.best.to,drop:h.best.drop,kind:'best'});ar.push({from:h.m.from,to:h.m.to,drop:h.m.drop,kind:'played'});
+    const c=G.ana&&G.ana.i===G.view&&G.ana.r?G.ana.r.cands.find(x=>x.u===G.ana.sel):null;
+    if(c){const q=parseSfen(h.sfen);c.pvU.slice(0,4).forEach((mu,k)=>{const m=findMove(q,mu);if(!m)return;ar.push({from:m.from,to:m.to,drop:m.drop,kind:q.side===G.side?'best':'played',n:k+1});make(q,m);});}
+    else{if(h.best)ar.push({from:h.best.from,to:h.best.to,drop:h.best.drop,kind:'best'});ar.push({from:h.m.from,to:h.m.to,drop:h.m.drop,kind:'played'});}
     PB.set(p,{flip:G.side===1,arrows:ar,last:G.view>0?G.hist[G.view-1].m.to:-1});return;}
   const ar=[];if(G.showBest&&G.pre&&G.pre.move){const m=G.pre.move;ar.push({from:m.from,to:m.to,drop:m.drop,kind:'best'});}
   PB.set(G.pos,{flip:G.side===1,last:lastTo(),move:mv,arrows:ar,threats:thr,interactive:G.state==='play'&&!G.busy,userSide:G.side});}
-PB.onMove=onUserMove;
+PB.onMove=m=>RV.on?rvMove(m):onUserMove(m);
+// ===== 感想戦 =====
+function turningPoints(){const out=[];const sg=G.side===0?1:-1;
+  G.hist.forEach((h,i)=>{
+    if(h.user&&(h.grade==='bad'||h.grade==='dub'))out.push({i,kind:'my',w:Math.min(h.loss,9999)});
+    else if(!h.user&&i>0){const pv=G.hist[i-1].evalS;if(pv==null||h.evalS==null||isMateSc(pv))return;const sw=Math.min((h.evalS-pv)*sg,9999);
+      if(sw>=300){const nx=G.hist[i+1];out.push({i:nx&&nx.user?i+1:i,src:i,kind:'cpu',w:sw,missed:!!(nx&&nx.user&&(nx.grade==='bad'||nx.grade==='dub'))});}}});
+  return out.sort((a,b)=>b.w-a.w).slice(0,4).sort((a,b)=>a.i-b.i);}
+function tpHTML(){const tp=turningPoints();if(!tp.length)return `<p class="lbl" style="margin:6px 0 0">形勢が大きく揺れた局面はなかった。</p>`;
+  return `<div class="tps">${tp.map(t=>{const h=G.hist[t.kind==='cpu'?t.src:t.i];const v=(t.kind==='my'?'−':'+')+(t.w>9000?'詰':Math.round(t.w));
+    const d=t.kind==='my'?`最善は ${G.hist[t.i].bestJa||'—'}`:(t.missed?'直後のあなたの手でチャンスを逃した':'咎める手を指せたか確認しよう');
+    return `<button class="tp ${t.kind}${G.view===t.i?' on':''}" data-i="${t.i}"><span class="tpk">${t.kind==='my'?'あなたの<br>悪手':'相手の<br>ミス'}</span><span class="tpm">${(t.kind==='cpu'?t.src:t.i)+1}手目 ${h.ja}</span><span class="tpd">${d}</span><span class="tpv">${v}</span></button>`;}).join('')}</div>`;}
+function anaView(){const i=G.view;const h=G.hist[i];const tok=G.tok;G.ana={i,loading:true};renderPlay();
+  ask('analyze',{sfen:h.sfen,t:2000,extra:[usi(h.m)],k:4,prev:i>0?G.hist[i-1].m.to:-1}).then(r=>{if(tok!==G.tok||!G.ana||G.ana.i!==i||!r.cands||!r.cands.length)return;
+    G.ana={i,r,sel:r.cands[0].u};renderPlay();});}
+function anaHTML(){const a=G.ana;if(!a||a.i!==G.view)return '';
+  if(a.loading)return `<div class="ana still"><div class="anh"><b>検討</b><span class="lbl"><span class="dots"><i></i><i></i><i></i></span> 解析中</span></div></div>`;
+  const r=a.r,pu=usi(G.hist[a.i].m),best=r.cands[0].score;
+  const rows=r.cands.slice(0,6).concat(r.cands.slice(6).filter(c=>c.u===pu)).map((c,k)=>{const diff=Math.round(c.score-best);const tg=[];
+    if(k===0)tg.push('<span class="atag ok">最善</span>');if(c.u===pu)tg.push('<span class="atag tr">実戦</span>');
+    return `<button class="arow${c.u===a.sel?' on':''}" data-u="${c.u}"><span class="ar1"><span class="am">${c.pv[0]}</span>${tg.join('')}</span><span class="ae" style="color:${diff>-40?'var(--g-best)':diff>-300?'var(--g-dub)':'var(--g-bad)'}">${fmtEval(toS(c.score,r.side))}${k&&diff?`<small>${diff}</small>`:''}</span><span class="apv">${c.pv.slice(1).join(' ')||'—'}</span></button>`;}).join('');
+  return `<div class="ana still"><div class="anh"><b>検討：候補手と読み筋</b><span class="lbl">先手から見た値・深さ${r.depth}</span></div><div class="arows">${rows}</div>
+    <p class="lbl" style="margin:8px 0 0">行を選ぶと、その手から始まる読み筋（最大4手）を番号付き矢印で示す（青があなた、灰色が相手）。</p></div>`;}
+function branchFrom(i){const h=G.hist[i];if(!h||!h.user||G.busy||G.main)return;G.tok++;
+  G.main={hist:G.hist,result:G.result,state:G.state,pos:toSfen(G.pos)};G.branch=i;
+  G.hist=G.hist.slice(0,i);G.pos=parseSfen(h.sfen);G.state='play';G.result=null;G.view=null;G.ana=null;G.showBest=false;G.th={mine:null,theirs:null};G.saved=false;userTurn();}
+function backToMain(){const m=G.main;if(!m)return;G.tok++;G.busy=false;G.hist=m.hist;G.result=m.result;G.state=m.state;G.pos=parseSfen(m.pos);
+  G.view=G.branch;G.main=null;G.branch=null;G.ana=null;G.showBest=false;G.th={mine:null,theirs:null};G.saved=true;renderPlay();}
+// ===== 復習ノート（自分の悪手から作る問題。間隔反復で再出題） =====
+const RVD=[10*6e4,864e5,3*864e5,7*864e5,14*864e5,30*864e5];
+const RV={on:false,q:null,state:'ask',n:0};
+function saveMistakes(){const o=store.get();const rv=o.rv||[];let n=0;
+  G.hist.forEach((h,i)=>{if(!h.user||!h.best||(h.grade!=='bad'&&h.grade!=='dub')||isMateSc(h.evalS??0))return;if(rv.some(x=>x.sfen===h.sfen))return;
+    rv.push({sfen:h.sfen,best:usi(h.best),played:usi(h.m),ja:h.ja,bestJa:h.bestJa,loss:Math.round(Math.min(h.loss,9999)),prev:i>0?G.hist[i-1].m.to:-1,at:Date.now(),due:Date.now(),box:0});n++;});
+  if(n){o.rv=rv.slice(-200);store.set(o);}return n;}
+const dueList=()=>{const now=Date.now();return (store.get().rv||[]).filter(x=>x.due<=now).sort((a,b)=>a.due-b.due);};
+function startReview(){RV.on=true;RV.n=0;nextReview();}
+function endReview(){RV.on=false;G.tok++;G.state='setup';G.pos=null;renderPlay();}
+function nextReview(){G.tok++;const d=dueList();RV.q=d[0]||null;RV.state='ask';RV.try=null;RV.loss=0;if(RV.q)RV.pos=parseSfen(RV.q.sfen);renderPlay();}
+function rvMove(m){if(RV.state!=='ask')return;const q=RV.q,u=usi(m),tok=G.tok,side=RV.pos.side;
+  RV.try={m,ja:moveText(m,side,q.prev)};make(RV.pos,m);RV.state='busy';renderPlay(mvInfo(m,side));
+  if(u===q.best){rvJudge(true,0);return;}
+  const pb=parseSfen(q.sfen);const bm=findMove(pb,q.best);if(!bm){rvJudge(false,0);return;}make(pb,bm);
+  Promise.all([ask('score',{sfen:toSfen(RV.pos),d:6,t:900}),ask('score',{sfen:toSfen(pb),d:6,t:900})]).then(([a,b])=>{if(tok!==G.tok)return;const loss=Math.max(0,b.score-a.score);rvJudge(loss<=60,loss);});}
+function rvJudge(ok,loss){const q=RV.q;const o=store.get();const it=(o.rv||[]).find(x=>x.sfen===q.sfen);
+  if(it){it.box=ok?Math.min(it.box+1,RVD.length-1):0;it.due=Date.now()+RVD[ok?it.box:0];store.set(o);RV.box=it.box;}
+  RV.state=ok?'ok':'ng';RV.loss=loss;if(ok){RV.n++;chime(true);setTimeout(()=>{PB.burst(RV.try.m.to);PB.stamp('正解','ok');},350);}
+  else{chime(false);RV.pos=parseSfen(q.sfen);}renderPlay();}
+function rvGiveUp(){if(RV.state!=='ask')return;RV.try=null;rvJudge(false,0);}
+function renderReview(mv){const P=$('#playPanel');const q=RV.q;const all=store.get().rv||[];
+  if(!q){PB.set(parseSfen(INITS),{});P.innerHTML=`<h2>復習ノート</h2><p>今の復習はすべて終わった（今回の正解 ${RV.n}問）。</p><p class="lbl">登録 ${all.length}問。正解した問題は 1日後→3日後→1週間後…と間隔を空けて再出題する。</p><div class="row"><button class="btn pri" id="rEnd">対局画面に戻る</button></div>`;$('#rEnd').onclick=endReview;return;}
+  const side=parseSfen(q.sfen).side;const bm=findMove(parseSfen(q.sfen),q.best);const pm=findMove(parseSfen(q.sfen),q.played);const ar=[];
+  if(RV.state==='ng'){if(pm)ar.push({from:pm.from,to:pm.to,drop:pm.drop,kind:'played'});if(bm)ar.push({from:bm.from,to:bm.to,drop:bm.drop,kind:'best'});}
+  PB.set(RV.pos,{flip:side===1,last:RV.state==='ok'&&RV.try?RV.try.m.to:q.prev,move:mv,arrows:ar,interactive:RV.state==='ask',userSide:side});
+  const days=ms=>ms<864e5?'少し後':Math.round(ms/864e5)+'日後';
+  let fbh='';
+  if(RV.state==='busy')fbh=`<div class="status"><span class="dots"><i></i><i></i><i></i></span>${RV.try.ja} を評価中</div>`;
+  else if(RV.state==='ok')fbh=`<div class="fb ok"><b class="h">正解</b><b>${RV.try.ja}</b>${RV.try.m&&usi(RV.try.m)!==q.best?`　最善手 ${q.bestJa} とほぼ同等の手。`:''}<p class="lbl" style="margin:6px 0 0">次回は${days(RVD[RV.box])}に出題する。</p></div>`;
+  else if(RV.state==='ng')fbh=`<div class="fb ng"><b class="h">${RV.try?'もう一歩':'解答'}</b>${RV.try?`<b>${RV.try.ja}</b> は最善手より ${RV.loss>9000?'大きく':Math.round(RV.loss)+' '}劣る。`:''}最善手は <b>${q.bestJa}</b>（青の矢印。灰色は実戦の手）。<p class="lbl" style="margin:6px 0 0">この問題は${days(RVD[0])}にもう一度出題する。</p></div>`;
+  P.innerHTML=`<h2>復習ノート</h2><p class="lbl">今回の残り ${dueList().length}問　登録 ${all.length}問　習得 ${all.filter(x=>x.box>=4).length}問</p>
+    <div class="quiz"><span class="qtag nx">あなたの実戦から</span><p>${side===0?'先手（▲）':'後手（△）'}の番。実戦では <b>${q.ja}</b> と指して形勢を損ねた（−${q.loss>9000?'詰':q.loss}）。より良い手を指そう。</p>
+    <div id="fb">${fbh}</div><div class="row">${RV.state==='ask'?'<button class="btn" id="rAns">答えを見る</button>':''}${RV.state==='ok'||RV.state==='ng'?'<button class="btn pri" id="rNext">次の問題</button>':''}<button class="btn" id="rEnd">終了</button></div></div>`;
+  const on=(id,f)=>{const e=$('#'+id);if(e)e.onclick=f};on('rAns',rvGiveUp);on('rNext',nextReview);on('rEnd',endReview);}
 function gradeCard(h,anim){if(!h)return `<div class="grade empty">あなたの指し手の評価がここに出る。</div>`;
   const [gl,gc]=GR[h.grade];let d=`評価値 ${fmtEval(h.evalS)}（${evalLabel(h.evalS)}）`;
   let extra='';if(h.missedMate)extra='<div class="gd">詰みを逃した</div>';
@@ -1213,38 +1291,46 @@ function graphSvg(){const pts=G.hist.map((h,i)=>[i+1,Math.max(-2000,Math.min(200
   const dots=G.hist.map((h,i)=>h.user&&(h.grade==='bad'||h.grade==='dub')?`<rect x="${X(i+1)-2}" y="${Y(pts[i][1])-2}" width="4" height="4" fill="${GR[h.grade][1]}"/>`:'').join('');
   return `<svg class="graph" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><path d="${area}" fill="var(--accent-soft)"/><line x1="0" y1="${H/2}" x2="${W}" y2="${H/2}" stroke="var(--line-strong)" stroke-width="1" stroke-dasharray="3 3"/><path d="${d}" fill="none" stroke="var(--accent)" stroke-width="1.6" vector-effect="non-scaling-stroke"/>${dots}</svg>`;}
 function renderPlay(mv){const P=$('#playPanel');
-  if(G.state==='setup'){if(!G.pos)G.pos=parseSfen(INITS);PB.set(G.pos,{flip:G.sidePref===1});
+  if(RV.on){renderReview(mv);return;}
+  if(G.ana&&G.ana.i!==G.view)G.ana=null;
+  if(G.state==='end'&&!G.saved){G.saved=true;G.newRv=saveMistakes();}
+  if(G.state==='setup'){if(!G.pos)G.pos=parseSfen(INITS);PB.set(G.pos,{flip:G.sidePref===1});const rvAll=(store.get().rv||[]).length,rvDue=dueList().length;
     P.innerHTML=`<h2>CPUと対局</h2><p>指すたびに、その手を最善手と比べて採点する。悪手のあとは「最善手」を盤上で確認できる。</p>
     <div class="lbl">あなたの手番</div><div class="seg" id="sSide">${['先手','後手','ランダム'].map((t,i)=>`<button data-v="${i}" aria-pressed="${G.sidePref===i}">${t}</button>`).join('')}</div>
     <div class="lbl">CPUの強さ</div><div class="seg" id="sLv">${[1,2,3,4,5].map(i=>`<button data-v="${i}" aria-pressed="${G.level===i}">${LVN[i][0]}</button>`).join('')}</div>
     <p class="lvdesc">${LVN[G.level][1]}</p>
     <button class="btn pri" id="sStart" style="width:100%;padding:11px">対局開始</button>
+    <div class="rvbox"><div><b>復習ノート</b><span class="lbl">対局での悪手・疑問手から自動で作った問題。登録 ${rvAll}問／いま復習できる問題 ${rvDue}問</span></div><button class="btn${rvDue?' pri':''}" id="sRv" ${rvDue?'':'disabled'}>復習する</button></div>
     <p class="note">評価とCPUはブラウザ内で動く自作エンジン（深さ8〜12程度の探索）。プロ用ソフトほどの精度はないので、大きな失敗に気づくための目安として使ってほしい。</p>`;
     P.querySelectorAll('#sSide button').forEach(b=>b.onclick=()=>{G.sidePref=+b.dataset.v;renderPlay()});
     P.querySelectorAll('#sLv button').forEach(b=>b.onclick=()=>{G.level=+b.dataset.v;renderPlay()});
-    $('#sStart').onclick=startGame;return;}
+    $('#sStart').onclick=startGame;$('#sRv').onclick=startReview;return;}
   boardState(mv);
   const lastEval=G.hist.length?(G.hist[G.hist.length-1].evalS??0):0;
   const showH=G.view!==null?G.hist[G.view]:[...G.hist].reverse().find(h=>h.user&&h.grade);
   const fresh=showH&&showH.fresh&&G.view===null;if(showH)showH.fresh=false;
   const viewing=G.view!==null;const ev=viewing?(G.hist[G.view].evalS??0):lastEval;
-  let html=`<div class="evaltxt"><span>☗先手</span><span><b>${fmtEval(ev)}</b>　${evalLabel(ev)}</span><span>☖後手</span></div><div class="evalbar"><i style="width:${winPct(ev)*100}%"></i></div>`;
+  const kansou=`<div class="ana still"><div class="anh"><b>感想戦</b><span class="lbl">形勢が大きく動いた局面</span></div>${tpHTML()}
+    <p class="lbl" style="margin:8px 0 0">局面を選び「この局面を検討」で候補手と読み筋を、「ここから指し直す」で別の手をCPU相手に試せる。${G.newRv?`<br>悪手・疑問手 ${G.newRv}問を<b>復習ノート</b>に追加した。`:''}</p></div>`;
+  let html=G.main?`<div class="brb"><span>変化手順を検討中（本譜 ${G.branch+1}手目から）</span><button class="btn" id="gMain">本譜に戻る</button></div>`:'';
+  html+=`<div class="evaltxt"><span>☗先手</span><span><b>${fmtEval(ev)}</b>　${evalLabel(ev)}</span><span>☖後手</span></div><div class="evalbar"><i style="width:${winPct(ev)*100}%"></i></div>`;
   if(viewing){const h=G.hist[G.view];html+=h.user?gradeCard(h,false):`<div class="grade empty">CPUの手：${h.ja}</div>`;
     html+=`<p class="lbl">${G.view+1}手目の局面。灰色の矢印が実際の手${h.best?'、青が最善手':''}。</p>
-    <div class="row"><button class="btn" id="vPrev" ${G.view===0?'disabled':''}>前の手</button><button class="btn" id="vNext" ${G.view>=G.hist.length-1?'disabled':''}>次の手</button><button class="btn pri" id="vBack">現局面に戻る</button></div>`;}
+    <div class="row"><button class="btn" id="vPrev" ${G.view===0?'disabled':''}>前の手</button><button class="btn" id="vNext" ${G.view>=G.hist.length-1?'disabled':''}>次の手</button><button class="btn pri" id="vBack">現局面に戻る</button></div>`;
+    if(G.state==='end'){html+=`<div class="row"><button class="btn" id="vAna" ${G.ana?'disabled':''}>この局面を検討</button>${h.user&&!G.main?'<button class="btn" id="vBr">ここから指し直す</button>':''}</div>${anaHTML()}${G.main?'':kansou}`;}}
   else{if(G.state==='play'){const m=G.th.mine,t=G.th.theirs;
       html+=`<div class="kst"><div>あなたの玉<b class="${m==='check'?'chk':m==='th'?'th':''}">${m==='check'?'王手':m==='th'?'詰めろ':'安全'}</b></div><div>相手の玉<b class="${t==='win'?'win':t==='th'?'th':''}">${t==='win'?'詰みあり':t==='th'?'詰めろ':'安全'}</b></div></div>`;}
     html+=gradeCard(showH,fresh);
     if(G.state==='end'){const r=G.result;const you=r.winner===G.side;
       const um=G.hist.filter(h=>h.user&&h.grade);const cnt=k=>um.filter(h=>h.grade===k).length;const match=um.length?Math.round(cnt('best')/um.length*100):0;
-      html+=`<div class="result">${r.winner<0?'引き分け':(you?'あなたの勝ち':'あなたの負け')}</div><p class="lbl">${G.hist.length}手目　${r.why}${r.winner>=0?'で'+(r.winner===0?'先手':'後手')+'の勝ち':''}（CPU：${LVN[G.level][0]}）</p>
+      html+=`<div class="result">${G.main?'変化手順：':''}${r.winner<0?'引き分け':(you?'あなたの勝ち':'あなたの負け')}</div><p class="lbl">${G.hist.length}手目　${r.why}${r.winner>=0?'で'+(r.winner===0?'先手':'後手')+'の勝ち':''}（CPU：${LVN[G.level][0]}）</p>
       <div class="summary">${['best','good','norm','dub','bad'].map(k=>`<div><b style="color:${GR[k][1]}">${cnt(k)}</b><span>${GR[k][0]}</span></div>`).join('')}</div>
       <p class="lbl">最善手一致率 ${match}%。棋譜の手をタップすると、その局面と最善手を確認できる。</p>
-      <div class="row"><button class="btn pri" id="gNew">新しく対局</button><button class="btn" id="gUndo">待ったして続ける</button></div>`;}
+      <div class="row"><button class="btn pri" id="gNew">新しく対局</button><button class="btn" id="gUndo">待ったして続ける</button></div>${G.main?'':kansou}`;}
     else{html+=`<div class="status">${G.busy?'<span class="dots"><i></i><i></i><i></i></span>':''}${G.status}</div>
       <div class="row"><button class="btn" id="gHint" ${G.busy||!G.pre?'disabled':''}>${G.showBest?'ヒントを消す':'ヒント（最善手）'}</button><button class="btn" id="gUndo" ${G.busy||!G.hist.some(h=>h.user)?'disabled':''}>待った</button><button class="btn" id="gRes" ${G.busy?'disabled':''}>投了</button></div>`;}}
-  html+=`<div class="kifu" id="kifu">${G.hist.map((h,i)=>`<button data-i="${i}" class="${G.view===i?'on':''}"><span class="k">${i+1}</span><span>${h.ja}${h.th?'<span class="tagth">詰めろ</span>':''}</span>${h.user&&h.grade?`<span class="tag" style="background:${GR[h.grade][1]}">${GR[h.grade][0]}</span>`:'<span></span>'}</button>`).join('')||'<p class="lbl" style="margin:8px 0">まだ指し手はない。</p>'}</div>${evalGraph()}
-  ${G.state==='end'||viewing?'':`<div class="row"><button class="btn" id="gQuit">対局をやめる</button></div>`}`;
+  html+=`<div class="kifu" id="kifu">${G.hist.map((h,i)=>`<button data-i="${i}" class="${G.view===i?'on':''}${G.main&&i>=G.branch?' br':''}"><span class="k">${i+1}</span><span>${h.ja}${h.th?'<span class="tagth">詰めろ</span>':''}</span>${h.user&&h.grade?`<span class="tag" style="background:${GR[h.grade][1]}">${GR[h.grade][0]}</span>`:'<span></span>'}</button>`).join('')||'<p class="lbl" style="margin:8px 0">まだ指し手はない。</p>'}</div>${evalGraph()}
+  ${G.state==='end'||viewing||G.main?'':`<div class="row"><button class="btn" id="gQuit">対局をやめる</button></div>`}`;
   P.innerHTML=html;
   const k=$('#kifu');if(k&&!viewing)k.scrollTop=k.scrollHeight;
   P.querySelectorAll('#kifu button').forEach(b=>b.onclick=()=>{if(G.busy)return;G.view=+b.dataset.i;renderPlay();});
@@ -1254,6 +1340,9 @@ function renderPlay(mv){const P=$('#playPanel');
   const on=(id,f)=>{const e=$('#'+id);if(e)e.onclick=f};
   on('vPrev',()=>{G.view--;renderPlay()});on('vNext',()=>{G.view++;renderPlay()});on('vBack',()=>{G.view=null;renderPlay()});
   on('gHint',()=>{G.showBest=!G.showBest;renderPlay()});on('gUndo',undo);on('gRes',resign);
-  on('gNew',()=>{G.state='setup';G.pos=null;renderPlay()});on('gQuit',()=>{G.tok++;G.busy=false;G.state='setup';G.pos=null;renderPlay()});}
+  on('gNew',()=>{G.main=null;G.state='setup';G.pos=null;renderPlay()});on('gQuit',()=>{G.tok++;G.busy=false;G.main=null;G.state='setup';G.pos=null;renderPlay()});
+  on('vAna',anaView);on('vBr',()=>branchFrom(G.view));on('gMain',backToMain);
+  P.querySelectorAll('.tp').forEach(b=>b.onclick=()=>{if(G.busy)return;G.view=+b.dataset.i;renderPlay();});
+  P.querySelectorAll('.arow').forEach(b=>b.onclick=()=>{if(G.ana&&G.ana.r){G.ana.sel=b.dataset.u;renderPlay();}});}
 renderIndex();
 </script></body></html>
