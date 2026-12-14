@@ -311,6 +311,14 @@ svg.crack path{fill:none;stroke:#1a0904;stroke-width:2.2;stroke-linecap:round;st
 .kifu button.br .k{color:var(--accent);font-weight:700}
 .rvbox{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:14px;padding:12px 14px;background:var(--paper);border-left:4px solid var(--shu)}
 .rvbox b{font-family:var(--serif);font-size:16px;display:block}
+.ghist{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+.glist{display:flex;flex-direction:column;gap:3px}
+.gitem{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;text-align:left;background:var(--paper);border:1px solid transparent;padding:6px 10px}
+.gitem:hover{border-color:var(--line-strong)}
+.gres{font-family:var(--serif);font-weight:800;font-size:18px;width:30px;height:30px;display:flex;align-items:center;justify-content:center;color:#fff;background:var(--g-norm)}
+.gres.win{background:var(--g-best)}.gres.lose{background:var(--g-bad)}
+.gt{display:block;font-weight:700;font-size:14px}.gs{display:block;font-size:12px;color:var(--muted)}
+.gdel{font-size:12px;color:var(--muted);border:1px solid var(--line);padding:1px 8px}.gdel:hover{color:var(--g-bad);border-color:var(--g-bad)}
 @media (max-width:600px){.logo small{display:none}.tabs button{padding:6px 12px}main{padding-top:12px}.panel{padding:16px}.stage{gap:14px}.blist{grid-template-columns:1fr}.seg button{font-size:13px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
@@ -706,6 +714,17 @@ const store={get(){return MEM;},
   set(o){MEM=o;for(const k of new Set([...Object.keys(o),...Object.keys(SHADOW)])){if(!isProg(k))continue;
       if(!(k in o))PENDING[k]=null;else if(o[k]!==SHADOW[k])PENDING[k]=o[k];}
     SHADOW=JSON.parse(JSON.stringify(o));lsSet(LK,o);lsSet(PK,PENDING);scheduleFlush();}};
+// 対局履歴(game)・復習ノート(rv)：kind -> id -> {d:data,u:更新ms,x:削除フラグ}。Supabase の sync_items と後勝ちで同期する
+const SYK='shogilab-sync',SYPK='shogilab-sync-pending',SYKINDS=['game','rv'];
+let SY=lsGet(SYK,{});for(const k of SYKINDS)SY[k]=SY[k]||{};let SYP=lsGet(SYPK,{});// "kind|id" -> 1
+function sySave(){try{localStorage.setItem(SYK,JSON.stringify(SY));localStorage.setItem(SYPK,JSON.stringify(SYP));}catch(e){console.warn('local save failed',e);}}
+function syPut(kind,id,data){const d=Object.assign({},data);delete d.id;SY[kind][id]={d,u:Date.now()};SYP[kind+'|'+id]=1;sySave();scheduleFlush();}
+function syDel(kind,id){if(!SY[kind][id])return;SY[kind][id]={d:null,u:Date.now(),x:1};SYP[kind+'|'+id]=1;sySave();scheduleFlush();}
+const syAll=kind=>Object.entries(SY[kind]).filter(([,v])=>!v.x&&v.d).map(([id,v])=>Object.assign({id},v.d));
+function hashId(s){let h=0x811c9dc5;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,0x01000193)>>>0;}return h.toString(36);}
+(function migrateRv(){const o=lsGet(LK,{});if(!Array.isArray(o.rv))return;// 旧形式（shogilab-v1 内の rv 配列）から移行
+  for(const it of o.rv){const id=hashId(it.sfen);if(!SY.rv[id]){SY.rv[id]={d:it,u:Date.now()};SYP['rv|'+id]=1;}}
+  delete o.rv;MEM=o;SHADOW=JSON.parse(JSON.stringify(o));lsSet(LK,o);sySave();})();
 const SB={client:null,user:null,state:'local',lastSync:null};
 function sbInit(){if(!SUPABASE_URL||!SUPABASE_ANON_KEY||!window.supabase)return;
   try{SB.client=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY,{auth:{persistSession:true,detectSessionInUrl:true}});}catch(e){console.warn(e);return;}
@@ -715,13 +734,19 @@ function sbInit(){if(!SUPABASE_URL||!SUPABASE_ANON_KEY||!window.supabase)return;
   window.addEventListener('online',()=>scheduleFlush());}
 let flushT=null;
 function scheduleFlush(){if(!SB.user)return;clearTimeout(flushT);SB.state='syncing';drawAcct();flushT=setTimeout(flush,500);}
-async function flush(){if(!SB.user)return;const ks=Object.keys(PENDING);if(!ks.length){SB.state='synced';drawAcct();return;}
+async function flush(){if(!SB.user)return;const ks=Object.keys(PENDING),sk=Object.keys(SYP);if(!ks.length&&!sk.length){SB.state='synced';drawAcct();return;}
   const ups=ks.filter(k=>PENDING[k]!==null).map(k=>({user_id:SB.user.id,key:k,value:PENDING[k],updated_at:new Date().toISOString()}));
   const dels=ks.filter(k=>PENDING[k]===null);
   try{if(ups.length){const {error}=await SB.client.from('progress').upsert(ups,{onConflict:'user_id,key'});if(error)throw error;}
     if(dels.length){const {error}=await SB.client.from('progress').delete().eq('user_id',SB.user.id).in('key',dels);if(error)throw error;}
     for(const k of ks)if(PENDING[k]===(ups.find(u=>u.key===k)||{value:null}).value)delete PENDING[k];
-    lsSet(PK,PENDING);SB.state=Object.keys(PENDING).length?'syncing':'synced';SB.lastSync=new Date();}
+    lsSet(PK,PENDING);
+    const rows=sk.map(k=>{const i=k.indexOf('|'),kind=k.slice(0,i),id=k.slice(i+1),v=SY[kind]&&SY[kind][id];
+      return v?{user_id:SB.user.id,kind,id,data:v.x?null:v.d,deleted:!!v.x,client_updated:v.u,updated_at:new Date().toISOString()}:null;}).filter(Boolean);
+    for(let i=0;i<rows.length;i+=50){const part=rows.slice(i,i+50);const {error}=await SB.client.from('sync_items').upsert(part,{onConflict:'user_id,kind,id'});if(error)throw error;
+      for(const r of part){const v=SY[r.kind][r.id];if(v&&v.u===r.client_updated)delete SYP[r.kind+'|'+r.id];}}
+    for(const k of sk){const i=k.indexOf('|');if(!(SY[k.slice(0,i)]||{})[k.slice(i+1)])delete SYP[k];}
+    sySave();SB.state=Object.keys(PENDING).length||Object.keys(SYP).length?'syncing':'synced';SB.lastSync=new Date();}
   catch(e){console.warn('sync failed',e);SB.state='error';}
   drawAcct();}
 function better(a,b){// keep earliest real date; a real date beats the plain "1" flag
@@ -734,11 +759,21 @@ async function syncDown(){if(!SB.user)return;SB.state='syncing';drawAcct();
     for(const k in remote){merged[k]=better(merged[k],remote[k]);}
     for(const k in merged){if(!isProg(k))continue;if(merged[k]!==remote[k])PENDING[k]=merged[k];}
     MEM=merged;SHADOW=JSON.parse(JSON.stringify(MEM));lsSet(LK,MEM);lsSet(PK,PENDING);
+    try{await syncDownItems();}catch(e){console.warn('sync_items unavailable (supabase.sql 未適用?)',e);}
     SB.lastSync=new Date();refreshView();await flush();}
   catch(e){console.warn('syncDown failed',e);SB.state='error';drawAcct();}}
+async function syncDownItems(){let rows=[],from=0;
+  for(;;){const {data,error}=await SB.client.from('sync_items').select('kind,id,data,deleted,client_updated').range(from,from+499);if(error)throw error;rows=rows.concat(data);if(data.length<500)break;from+=500;}
+  const seen=new Set();
+  for(const r of rows){if(!SY[r.kind])continue;const key=r.kind+'|'+r.id;seen.add(key);const l=SY[r.kind][r.id];const ru=Number(r.client_updated);
+    if(!l||ru>l.u){SY[r.kind][r.id]=r.deleted?{d:null,u:ru,x:1}:{d:r.data,u:ru};delete SYP[key];}
+    else if(l.u>ru)SYP[key]=1;}
+  for(const kind of SYKINDS)for(const id in SY[kind])if(!seen.has(kind+'|'+id))SYP[kind+'|'+id]=1;// この端末にしかない項目は送る
+  sySave();}
 function refreshView(){const v=[...document.querySelectorAll('.view')].find(x=>!x.hidden);if(!v)return;
-  if(v.id==='v-index')renderIndex();else if(v.id==='v-list')renderList(L.listCh,true);}
+  if(v.id==='v-index')renderIndex();else if(v.id==='v-list')renderList(L.listCh,true);else if(v.id==='v-play'&&G.state==='setup'&&!RV.on)renderPlay();}
 async function signOut(){await SB.client.auth.signOut();for(const k of Object.keys(MEM))if(isProg(k))delete MEM[k];PENDING={};
+  for(const k of SYKINDS)SY[k]={};SYP={};sySave();
   SHADOW=JSON.parse(JSON.stringify(MEM));lsSet(LK,MEM);lsSet(PK,PENDING);SB.user=null;SB.state='local';closeAcct();refreshView();}
 // ---- account UI ----
 function drawAcct(){const b=document.getElementById('acct');if(!b)return;if(!SB.client){b.hidden=true;return;}b.hidden=false;
@@ -749,7 +784,7 @@ function drawAcct(){const b=document.getElementById('acct');if(!b)return;if(!SB.
 function openAcct(){const d=document.getElementById('acctBox');d.hidden=false;fillAcct();}
 function closeAcct(){const d=document.getElementById('acctBox');if(d)d.hidden=true;}
 function fillAcct(){const d=document.getElementById('acctIn');
-  if(SB.user){const n=Object.keys(MEM).filter(isProg).length;
+  if(SB.user){const n=Object.keys(MEM).filter(isProg).length+syAll('game').length+syAll('rv').length;
     d.innerHTML=`<h3>学習記録の同期</h3><p class="lbl">ログイン中：<b>${SB.user.email||'匿名ユーザー'}</b></p>
       <p>状態：${{syncing:'同期中…',synced:'同期済み',error:'同期エラー。オンラインに戻ると再試行する',local:'—'}[SB.state]}${SB.lastSync?`（最終同期 ${SB.lastSync.toLocaleTimeString()}）`:''}</p>
       <p class="lbl">保存されている記録：${n}件。別の端末でも同じメールアドレスでログインすれば、続きから学べる。</p>
@@ -1144,7 +1179,7 @@ function evalLabel(v){if(isMateSc(v))return (v>0?'先手':'後手')+'に詰み�
 const fmtEval=v=>isMateSc(v)?(v>0?'+詰':'−詰'):(v>0?'+':v<0?'−':'±')+Math.abs(Math.round(v));
 const winPct=v=>1/(1+Math.exp(-Math.max(-4000,Math.min(4000,v))/600));
 function startGame(){G.tok++;G.side=G.sidePref===2?(Math.random()<.5?0:1):G.sidePref;G.pos=parseSfen(INITS);G.hist=[];G.pre=null;G.view=null;G.result=null;G.state='play';G.showBest=false;G.th={mine:null,theirs:null};
-  G.main=null;G.branch=null;G.ana=null;G.saved=false;G.newRv=0;
+  G.main=null;G.branch=null;G.ana=null;G.saved=false;G.newRv=0;G.gid=Date.now().toString(36)+Math.random().toString(36).slice(2,7);G.startedAt=Date.now();G.startSfen=INITS;
   renderPlay();if(G.side===1)cpuTurn();else userTurn();}
 function lastTo(){return G.hist.length?G.hist[G.hist.length-1].m.to:-1}
 function userTurn(){const tok=G.tok;G.busy=true;G.status='局面を解析中';G.pre=null;G.showBest=false;renderPlay();const sf=toSfen(G.pos);
@@ -1224,11 +1259,36 @@ function backToMain(){const m=G.main;if(!m)return;G.tok++;G.busy=false;G.hist=m.
 // ===== 復習ノート（自分の悪手から作る問題。間隔反復で再出題） =====
 const RVD=[10*6e4,864e5,3*864e5,7*864e5,14*864e5,30*864e5];
 const RV={on:false,q:null,state:'ask',n:0};
-function saveMistakes(){const o=store.get();const rv=o.rv||[];let n=0;
-  G.hist.forEach((h,i)=>{if(!h.user||!h.best||(h.grade!=='bad'&&h.grade!=='dub')||isMateSc(h.evalS??0))return;if(rv.some(x=>x.sfen===h.sfen))return;
-    rv.push({sfen:h.sfen,best:usi(h.best),played:usi(h.m),ja:h.ja,bestJa:h.bestJa,loss:Math.round(Math.min(h.loss,9999)),prev:i>0?G.hist[i-1].m.to:-1,at:Date.now(),due:Date.now(),box:0});n++;});
-  if(n){o.rv=rv.slice(-200);store.set(o);}return n;}
-const dueList=()=>{const now=Date.now();return (store.get().rv||[]).filter(x=>x.due<=now).sort((a,b)=>a.due-b.due);};
+function saveMistakes(){let n=0;
+  G.hist.forEach((h,i)=>{if(!h.user||!h.best||(h.grade!=='bad'&&h.grade!=='dub')||isMateSc(h.evalS??0))return;const id=hashId(h.sfen);const ex=SY.rv[id];if(ex&&!ex.x)return;
+    syPut('rv',id,{sfen:h.sfen,best:usi(h.best),played:usi(h.m),ja:h.ja,bestJa:h.bestJa,loss:Math.round(Math.min(h.loss,9999)),prev:i>0?G.hist[i-1].m.to:-1,at:Date.now(),due:Date.now(),box:0});n++;});
+  return n;}
+const dueList=()=>{const now=Date.now();return syAll('rv').filter(x=>x.due<=now).sort((a,b)=>a.due-b.due);};
+// ---- 対局履歴 ----
+const GKEEP=300;
+function saveGame(){if(!G.hist.length||!G.result)return;const um=G.hist.filter(h=>h.user&&h.grade);
+  syPut('game',G.gid,{at:G.startedAt||Date.now(),end:Date.now(),side:G.side,level:G.level,start:G.startSfen||INITS,result:{w:G.result.winner,why:G.result.why},
+    mv:G.hist.map(h=>usi(h.m)),ev:G.hist.map(h=>h.evalS==null?null:Math.round(h.evalS)),gr:G.hist.map(h=>h.user&&h.grade||''),
+    ls:G.hist.map(h=>h.user&&h.loss!=null?Math.round(Math.min(h.loss,99999)):null),bs:G.hist.map(h=>h.best?usi(h.best):''),th:G.hist.map(h=>h.th?1:0),
+    best:um.filter(h=>h.grade==='best').length,graded:um.length});
+  const all=syAll('game').sort((a,b)=>b.at-a.at);for(const g of all.slice(GKEEP))syDel('game',g.id);}
+function loadGame(id){const g=syAll('game').find(x=>x.id===id);if(!g)return;G.tok++;RV.on=false;
+  const p=parseSfen(g.start||INITS);const hist=[];let prev=-1;
+  for(let i=0;i<g.mv.length;i++){const m=findMove(p,g.mv[i]);if(!m)break;m.zoneOpt=zoneOptOf(p,m);const side=p.side;
+    const h={sfen:toSfen(p),m,ja:moveText(m,side,prev),side,user:side===g.side,evalS:g.ev[i]};
+    if(h.user&&g.gr[i]){h.grade=g.gr[i];h.loss=g.ls[i]??0;
+      if(g.bs[i]){const b=findMove(p,g.bs[i]);if(b){b.zoneOpt=zoneOptOf(p,b);h.best=b;h.bestJa=moveText(b,side,prev);}}}
+    if(g.th[i])h.th=true;make(p,m);prev=m.to;hist.push(h);}
+  Object.assign(G,{side:g.side,sidePref:g.side,level:g.level,pos:p,hist,pre:null,view:null,result:{winner:g.result.w,why:g.result.why},state:'end',busy:false,
+    showBest:false,th:{mine:null,theirs:null},main:null,branch:null,ana:null,saved:true,newRv:0,gid:id,startedAt:g.at});
+  renderPlay();window.scrollTo(0,0);}
+function fmtDT(ms){const d=new Date(ms);return `${d.getMonth()+1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2,'0')}`;}
+function histHTML(){const gs=syAll('game').sort((a,b)=>b.at-a.at);if(!gs.length)return '';const lim=G.histAll?gs.length:5;
+  return `<div class="ghist"><div class="anh"><b>対局履歴</b><span class="lbl">${gs.length}局${SB.user?'・同期中のアカウントに保存':'・この端末に保存'}</span></div>
+    <div class="glist">${gs.slice(0,lim).map(g=>{const r=g.result.w<0?['分','引き分け','dr']:g.result.w===g.side?['勝','勝ち','win']:['負','負け','lose'];
+      const pct=g.graded?Math.round(g.best/g.graded*100):0;
+      return `<button class="gitem" data-g="${g.id}"><span class="gres ${r[2]}" aria-label="${r[1]}">${r[0]}</span><span><span class="gt">${fmtDT(g.at)}　${g.side===0?'先手':'後手'}・CPU ${LVN[g.level][0]}</span><span class="gs">${g.mv.length}手 ${g.result.why}　最善手一致率 ${pct}%</span></span><span class="gdel" data-del="${g.id}" role="button" tabindex="0" aria-label="この対局を削除">削除</span></button>`;}).join('')}</div>
+    ${gs.length>5?`<div class="row" style="margin-top:6px"><button class="btn" id="hAll">${G.histAll?'最近の5局だけ表示':'すべて表示（'+gs.length+'局）'}</button></div>`:''}</div>`;}
 function startReview(){RV.on=true;RV.n=0;nextReview();}
 function endReview(){RV.on=false;G.tok++;G.state='setup';G.pos=null;renderPlay();}
 function nextReview(){G.tok++;const d=dueList();RV.q=d[0]||null;RV.state='ask';RV.try=null;RV.loss=0;if(RV.q)RV.pos=parseSfen(RV.q.sfen);renderPlay();}
@@ -1237,12 +1297,12 @@ function rvMove(m){if(RV.state!=='ask')return;const q=RV.q,u=usi(m),tok=G.tok,si
   if(u===q.best){rvJudge(true,0);return;}
   const pb=parseSfen(q.sfen);const bm=findMove(pb,q.best);if(!bm){rvJudge(false,0);return;}make(pb,bm);
   Promise.all([ask('score',{sfen:toSfen(RV.pos),d:6,t:900}),ask('score',{sfen:toSfen(pb),d:6,t:900})]).then(([a,b])=>{if(tok!==G.tok)return;const loss=Math.max(0,b.score-a.score);rvJudge(loss<=60,loss);});}
-function rvJudge(ok,loss){const q=RV.q;const o=store.get();const it=(o.rv||[]).find(x=>x.sfen===q.sfen);
-  if(it){it.box=ok?Math.min(it.box+1,RVD.length-1):0;it.due=Date.now()+RVD[ok?it.box:0];store.set(o);RV.box=it.box;}
+function rvJudge(ok,loss){const q=RV.q;const it=syAll('rv').find(x=>x.id===q.id);
+  if(it){it.box=ok?Math.min(it.box+1,RVD.length-1):0;it.due=Date.now()+RVD[ok?it.box:0];syPut('rv',it.id,it);RV.box=it.box;}
   RV.state=ok?'ok':'ng';RV.loss=loss;if(ok){RV.n++;chime(true);setTimeout(()=>{PB.burst(RV.try.m.to);PB.stamp('正解','ok');},350);}
   else{chime(false);RV.pos=parseSfen(q.sfen);}renderPlay();}
 function rvGiveUp(){if(RV.state!=='ask')return;RV.try=null;rvJudge(false,0);}
-function renderReview(mv){const P=$('#playPanel');const q=RV.q;const all=store.get().rv||[];
+function renderReview(mv){const P=$('#playPanel');const q=RV.q;const all=syAll('rv');
   if(!q){PB.set(parseSfen(INITS),{});P.innerHTML=`<h2>復習ノート</h2><p>今の復習はすべて終わった（今回の正解 ${RV.n}問）。</p><p class="lbl">登録 ${all.length}問。正解した問題は 1日後→3日後→1週間後…と間隔を空けて再出題する。</p><div class="row"><button class="btn pri" id="rEnd">対局画面に戻る</button></div>`;$('#rEnd').onclick=endReview;return;}
   const side=parseSfen(q.sfen).side;const bm=findMove(parseSfen(q.sfen),q.best);const pm=findMove(parseSfen(q.sfen),q.played);const ar=[];
   if(RV.state==='ng'){if(pm)ar.push({from:pm.from,to:pm.to,drop:pm.drop,kind:'played'});if(bm)ar.push({from:bm.from,to:bm.to,drop:bm.drop,kind:'best'});}
@@ -1293,18 +1353,20 @@ function graphSvg(){const pts=G.hist.map((h,i)=>[i+1,Math.max(-2000,Math.min(200
 function renderPlay(mv){const P=$('#playPanel');
   if(RV.on){renderReview(mv);return;}
   if(G.ana&&G.ana.i!==G.view)G.ana=null;
-  if(G.state==='end'&&!G.saved){G.saved=true;G.newRv=saveMistakes();}
-  if(G.state==='setup'){if(!G.pos)G.pos=parseSfen(INITS);PB.set(G.pos,{flip:G.sidePref===1});const rvAll=(store.get().rv||[]).length,rvDue=dueList().length;
+  if(G.state==='end'&&!G.saved){G.saved=true;G.newRv=saveMistakes();if(!G.main)saveGame();}
+  if(G.state==='setup'){if(!G.pos)G.pos=parseSfen(INITS);PB.set(G.pos,{flip:G.sidePref===1});const rvAll=syAll('rv').length,rvDue=dueList().length;
     P.innerHTML=`<h2>CPUと対局</h2><p>指すたびに、その手を最善手と比べて採点する。悪手のあとは「最善手」を盤上で確認できる。</p>
     <div class="lbl">あなたの手番</div><div class="seg" id="sSide">${['先手','後手','ランダム'].map((t,i)=>`<button data-v="${i}" aria-pressed="${G.sidePref===i}">${t}</button>`).join('')}</div>
     <div class="lbl">CPUの強さ</div><div class="seg" id="sLv">${[1,2,3,4,5].map(i=>`<button data-v="${i}" aria-pressed="${G.level===i}">${LVN[i][0]}</button>`).join('')}</div>
     <p class="lvdesc">${LVN[G.level][1]}</p>
     <button class="btn pri" id="sStart" style="width:100%;padding:11px">対局開始</button>
-    <div class="rvbox"><div><b>復習ノート</b><span class="lbl">対局での悪手・疑問手から自動で作った問題。登録 ${rvAll}問／いま復習できる問題 ${rvDue}問</span></div><button class="btn${rvDue?' pri':''}" id="sRv" ${rvDue?'':'disabled'}>復習する</button></div>
+    <div class="rvbox"><div><b>復習ノート</b><span class="lbl">対局での悪手・疑問手から自動で作った問題。登録 ${rvAll}問／いま復習できる問題 ${rvDue}問</span></div><button class="btn${rvDue?' pri':''}" id="sRv" ${rvDue?'':'disabled'}>復習する</button></div>${histHTML()}
     <p class="note">評価とCPUはブラウザ内で動く自作エンジン（深さ8〜12程度の探索）。プロ用ソフトほどの精度はないので、大きな失敗に気づくための目安として使ってほしい。</p>`;
     P.querySelectorAll('#sSide button').forEach(b=>b.onclick=()=>{G.sidePref=+b.dataset.v;renderPlay()});
     P.querySelectorAll('#sLv button').forEach(b=>b.onclick=()=>{G.level=+b.dataset.v;renderPlay()});
-    $('#sStart').onclick=startGame;$('#sRv').onclick=startReview;return;}
+    $('#sStart').onclick=startGame;$('#sRv').onclick=startReview;
+    P.querySelectorAll('.gitem').forEach(b=>b.onclick=e=>{const d=e.target.closest('[data-del]');if(d){if(d.dataset.c==='1'){syDel('game',d.dataset.del);renderPlay();}else{d.dataset.c='1';d.textContent='本当に削除';}return;}loadGame(b.dataset.g);});
+    const ha=$('#hAll');if(ha)ha.onclick=()=>{G.histAll=!G.histAll;renderPlay();};return;}
   boardState(mv);
   const lastEval=G.hist.length?(G.hist[G.hist.length-1].evalS??0):0;
   const showH=G.view!==null?G.hist[G.view]:[...G.hist].reverse().find(h=>h.user&&h.grade);
