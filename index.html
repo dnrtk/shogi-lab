@@ -774,12 +774,23 @@ async function flush(){if(!SB.user)return;const ks=Object.keys(PENDING),sk=Objec
     lsSet(PK,PENDING);
     const rows=sk.map(k=>{const i=k.indexOf('|'),kind=k.slice(0,i),id=k.slice(i+1),v=SY[kind]&&SY[kind][id];
       return v?{user_id:SB.user.id,kind,id,data:v.x?null:v.d,deleted:!!v.x,client_updated:v.u,updated_at:new Date().toISOString()}:null;}).filter(Boolean);
-    for(let i=0;i<rows.length;i+=50){const part=rows.slice(i,i+50);const {error}=await SB.client.from('sync_items').upsert(part,{onConflict:'user_id,kind,id'});if(error)throw error;
-      for(const r of part){const v=SY[r.kind][r.id];if(v&&v.u===r.client_updated)delete SYP[r.kind+'|'+r.id];}}
-    for(const k of sk){const i=k.indexOf('|');if(!(SY[k.slice(0,i)]||{})[k.slice(i+1)])delete SYP[k];}
-    sySave();SB.state=Object.keys(PENDING).length||Object.keys(SYP).length?'syncing':'synced';SB.lastSync=new Date();}
-  catch(e){console.warn('sync failed',e);SB.state='error';}
+    SB.err=null;
+    // 対局履歴・復習ノート。失敗しても学習進捗(progress)の同期は成立させる
+    try{for(let i=0;i<rows.length;i+=50){const part=rows.slice(i,i+50);const {error}=await SB.client.from('sync_items').upsert(part,{onConflict:'user_id,kind,id'});if(error)throw error;
+        for(const r of part){const v=SY[r.kind][r.id];if(v&&v.u===r.client_updated)delete SYP[r.kind+'|'+r.id];}}
+      for(const k of sk){const i=k.indexOf('|');if(!(SY[k.slice(0,i)]||{})[k.slice(i+1)])delete SYP[k];}
+      sySave();}
+    catch(e){console.warn('sync_items failed',e);SB.err=syncErrText(e);}
+    SB.lastSync=new Date();SB.state=SB.err?'error':Object.keys(PENDING).length||Object.keys(SYP).length?'syncing':'synced';}
+  catch(e){console.warn('sync failed',e);SB.state='error';SB.err=syncErrText(e);}
   drawAcct();}
+const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function syncErrText(e){const c=e&&e.code,m=(e&&e.message)||String(e);
+  if(c==='PGRST205'||c==='42P01'||/sync_items/.test(m)&&/find|exist/.test(m))return '対局履歴・復習ノートの保存先（sync_items テーブル）が Supabase にない。supabase.sql の sync_items の部分を SQL Editor で実行すると直る。学習の進捗は同期できている。';
+  if(c==='42501'||/row-level security|permission/i.test(m))return '権限エラー（RLS ポリシー未設定の可能性）：'+m;
+  if(/JWT|token/i.test(m))return 'ログインの有効期限切れの可能性。ログインし直すと直る：'+m;
+  if(/fetch|network/i.test(m))return 'ネットワークに接続できない：'+m;
+  return m;}
 function better(a,b){// keep earliest real date; a real date beats the plain "1" flag
   if(a==null)return b;if(b==null)return a;const ad=a>1e12,bd=b>1e12;if(ad&&bd)return Math.min(a,b);return ad?a:bd?b:Math.max(a,b);}
 async function syncDown(){if(!SB.user)return;SB.state='syncing';drawAcct();
@@ -790,9 +801,10 @@ async function syncDown(){if(!SB.user)return;SB.state='syncing';drawAcct();
     for(const k in remote){merged[k]=better(merged[k],remote[k]);}
     for(const k in merged){if(!isProg(k))continue;if(merged[k]!==remote[k])PENDING[k]=merged[k];}
     MEM=merged;SHADOW=JSON.parse(JSON.stringify(MEM));lsSet(LK,MEM);lsSet(PK,PENDING);
-    try{await syncDownItems();}catch(e){console.warn('sync_items unavailable (supabase.sql 未適用?)',e);}
-    SB.lastSync=new Date();refreshView();await flush();}
-  catch(e){console.warn('syncDown failed',e);SB.state='error';drawAcct();}}
+    let itemErr=null;try{await syncDownItems();}catch(e){console.warn('sync_items unavailable (supabase.sql 未適用?)',e);itemErr=e;}
+    SB.lastSync=new Date();refreshView();await flush();
+    if(itemErr&&SB.state!=='error'){SB.state='error';SB.err=syncErrText(itemErr);drawAcct();}}
+  catch(e){console.warn('syncDown failed',e);SB.state='error';SB.err=syncErrText(e);drawAcct();}}
 async function syncDownItems(){let rows=[],from=0;
   for(;;){const {data,error}=await SB.client.from('sync_items').select('kind,id,data,deleted,client_updated').range(from,from+499);if(error)throw error;rows=rows.concat(data);if(data.length<500)break;from+=500;}
   const seen=new Set();
@@ -817,7 +829,7 @@ function closeAcct(){const d=document.getElementById('acctBox');if(d)d.hidden=tr
 function fillAcct(){const d=document.getElementById('acctIn');
   if(SB.user){const n=Object.keys(MEM).filter(isProg).length+syAll('game').length+syAll('rv').length;
     d.innerHTML=`<h3>学習記録の同期</h3><p class="lbl">ログイン中：<b>${SB.user.email||'匿名ユーザー'}</b></p>
-      <p>状態：${{syncing:'同期中…',synced:'同期済み',error:'同期エラー。オンラインに戻ると再試行する',local:'—'}[SB.state]}${SB.lastSync?`（最終同期 ${SB.lastSync.toLocaleTimeString()}）`:''}</p>
+      <p>状態：${{syncing:'同期中…',synced:'同期済み',error:'同期エラー',local:'—'}[SB.state]}${SB.lastSync?`（最終同期 ${SB.lastSync.toLocaleTimeString()}）`:''}</p>${SB.state==='error'&&SB.err?`<p class="lbl" role="alert">理由：${esc(SB.err)}</p>`:''}
       <p class="lbl">保存されている記録：${n}件。別の端末でも同じメールアドレスでログインすれば、続きから学べる。</p>
       <div class="row"><button class="btn" id="aSync">今すぐ同期</button><button class="btn danger" id="aOut">ログアウト</button><button class="btn" id="aClose">閉じる</button></div>`;
     $('#aSync').onclick=()=>syncDown();$('#aOut').onclick=signOut;}
