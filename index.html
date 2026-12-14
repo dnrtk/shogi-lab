@@ -540,10 +540,27 @@ function mateSearch(p,maxPly,timeMs){const dl=Date.now()+(timeMs||500);let to=fa
       unmake(p,m);if(to)return null;}
     return null;}
   for(let n=1;n<=maxPly;n+=2){const r=rec(n);if(r)return {move:r,ply:n};if(to)break;}
-  return {move:null,ply:0};}
+  return {move:null,ply:0,to};}
 function threat(sfen,sw,ply,t){const s=sw?sfen.replace(/ ([bw]) /,(x,c)=>' '+(c==='b'?'w':'b')+' '):sfen;const p=parseSfen(s);
   if(sw&&inCheck(p,p.side^1))return {u:null,check:true};if(inCheck(p,p.side^1))return {u:null};
   const r=mateSearch(p,ply||5,t||450);return {u:r.move?usi(r.move):null,ply:r.ply};}
+// 詰み判定と矛盾しない最善手：自分に詰みがあれば詰ます手、think の手で相手に詰みが生じるなら詰まされない手に差し替える
+function bestSafe(sfen,depth,timeMs){const p=parseSfen(sfen);const ms=legalMoves(p);if(!ms.length)return {u:null,score:-MATE,depth:0};
+  const mt=mateSearch(p,5,450);if(mt.move)return {u:usi(mt.move),score:MATE-mt.ply,depth:mt.ply,mate:mt.ply};
+  const r=think(p,depth,timeMs,0);if(!r.move)return {u:null,score:r.score,depth:0};
+  const oppMate=(m,t)=>{make(p,m);const x=mateSearch(p,5,t);unmake(p,m);return x;};
+  const x=oppMate(r.move,400);if(!x.move)return {u:usi(r.move),score:r.score,depth:r.depth};
+  const quick=ms.filter(m=>m!==r.move).map(m=>{make(p,m);deadline=Infinity;aborted=false;const v=-ab(p,1,-MATE*2,MATE*2,1,true);unmake(p,m);return [m,v];}).sort((a,b)=>b[1]-a[1]);
+  const end=Date.now()+1500,safe=[];
+  for(const [m] of quick){const left=end-Date.now();if(left<=0||safe.length>=3)break;const y=oppMate(m,Math.min(150,left));if(!y.move&&!y.to)safe.push(m);}
+  if(!safe.length)return {u:usi(r.move),score:-(MATE-x.ply-1),depth:r.depth,lost:x.ply};
+  const D=Math.max(2,r.depth-2);let bm=null,bs=-MATE*2;for(const m of safe){make(p,m);const v=scorePos(p,D,250);unmake(p,m);if(v>bs){bs=v;bm=m;}}
+  return {u:usi(bm),score:bs,depth:D,fixed:true};}
+// 受け方の手番の局面で、どう応じても攻め方に詰みがあるか（＝王手で詰みが続いているか）
+function forced(sfen,ply,timeMs){const p=parseSfen(sfen);if(!inCheck(p,p.side))return {ok:false};const ev=legalMoves(p);if(!ev.length)return {ok:true,ply:0};
+  const end=Date.now()+(timeMs||800);let mx=0;
+  for(const r of ev){make(p,r);const x=mateSearch(p,ply,Math.max(30,end-Date.now()));unmake(p,r);if(!x.move)return {ok:false};mx=Math.max(mx,x.ply);}
+  return {ok:true,ply:mx+1};}
 function pvFrom(p,len){const out=[],st=[];for(let i=0;i<len;i++){const idx=p.k1&TM;if(!(tk1[idx]===p.k1&&tk2[idx]===p.k2))break;const ec=tmv[idx];if(!ec)break;
     const m=legalMoves(p).find(x=>enc(x)===ec);if(!m)break;out.push(m);make(p,m);st.push(m);}
   for(let i=st.length-1;i>=0;i--)unmake(p,st[i]);return out;}
@@ -563,7 +580,7 @@ function cpu(p,level,ply){const lv=LV[level];const r=think(p,lv.d,lv.t,lv.noise)
     if(cands.length&&Math.random()<.85)m=cands[Math.floor(Math.random()*cands.length)];}
   make(p,m);const ev=(m===r.move&&!lv.noise)?r.score:scorePos(p,3,600);unmake(p,m);
   return {move:m,score:ev,depth:r.depth};}
-return {analyze,threat,attacks,attacked,kingSq,mateSearch,parseSfen,toSfen,gen,legalMoves,make,unmake,isMate,inCheck,think,evalAfter,scorePos,usi,moveJa,evaluate,clonePos,sqName,cpu,clearTT,MATE,canPromote};
+return {analyze,threat,bestSafe,forced,attacks,attacked,kingSq,mateSearch,parseSfen,toSfen,gen,legalMoves,make,unmake,isMate,inCheck,think,evalAfter,scorePos,usi,moveJa,evaluate,clonePos,sqName,cpu,clearTT,MATE,canPromote};
 }
 const INIT='lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1';
 const FUNA='4k4/9/9/9/9/2P4P1/PP1PPPP1P/1BKSGS1R1/LN1G3NL b - 1';
@@ -691,6 +708,8 @@ function localRun(cmd,a){const p=a.sfen?parseSfen(a.sfen):null;
   if(cmd==='score')return {score:EN.scorePos(p,a.d,a.t)};
   if(cmd==='cpu'){const t=EN.cpu(p,a.level,a.ply);return {u:t.move?usi(t.move):null,score:t.score};}
   if(cmd==='threat')return EN.threat(a.sfen,a.sw,a.ply,a.t);
+  if(cmd==='best')return EN.bestSafe(a.sfen,a.d,a.t);
+  if(cmd==='forced')return EN.forced(a.sfen,a.ply,a.t);
   if(cmd==='analyze')return EN.analyze(a.sfen,a.t,a.extra,a.k,a.prev);
   return {};}
 (function(){try{
@@ -702,6 +721,8 @@ onmessage=function(e){const d=e.data;if(d.cmd==='ping'){postMessage({id:d.id,r:'
  else if(d.cmd==='score'){r={score:E.scorePos(p,a.d,a.t)};}
  else if(d.cmd==='cpu'){const t=E.cpu(p,a.level,a.ply);r={u:t.move?E.usi(t.move):null,score:t.score};}
  else if(d.cmd==='threat'){r=E.threat(a.sfen,a.sw,a.ply,a.t);}
+ else if(d.cmd==='best'){r=E.bestSafe(a.sfen,a.d,a.t);}
+ else if(d.cmd==='forced'){r=E.forced(a.sfen,a.ply,a.t);}
  else if(d.cmd==='analyze'){r=E.analyze(a.sfen,a.t,a.extra,a.k,a.prev);}
  postMessage({id:d.id,r});};`;
   const w=new Worker(URL.createObjectURL(new Blob([src],{type:'text/javascript'})));
@@ -1193,24 +1214,43 @@ function startGame(){G.tok++;G.side=G.sidePref===2?(Math.random()<.5?0:1):G.side
   renderPlay();if(G.side===1)cpuTurn();else userTurn();}
 function lastTo(){return G.hist.length?G.hist[G.hist.length-1].m.to:-1}
 function userTurn(){const tok=G.tok;G.busy=true;G.status='局面を解析中';G.pre=null;G.showBest=false;renderPlay();const sf=toSfen(G.pos);
-  Promise.all([ask('think',{sfen:sf,d:12,t:1300}),ask('threat',{sfen:sf,sw:true,ply:5,t:450}),ask('threat',{sfen:sf,sw:false,ply:5,t:450})]).then(([r,tm,tt])=>{if(tok!==G.tok)return;
-    G.pre={move:r.u?findMove(G.pos,r.u):null,score:r.score,depth:r.depth};
+  Promise.all([ask('best',{sfen:sf,d:12,t:1300}),ask('threat',{sfen:sf,sw:true,ply:5,t:450})]).then(([r,tm])=>{if(tok!==G.tok)return;
+    G.pre={move:r.u?findMove(G.pos,r.u):null,score:r.score,depth:r.depth,mate:r.mate,lost:r.lost||r.score<=-(MATE-500)};
     const chk=inCheck(G.pos,G.pos.side);const was=G.th.mine;
-    G.th={mine:chk?'check':(tm.u?'th':null),theirs:tt.u?'win':null};
+    G.th={mine:chk?'check':(tm.u?'th':null),theirs:r.mate?'win':null};
     const last=G.hist[G.hist.length-1];if(last&&!last.user&&G.th.mine==='th')last.th=true;
-    G.busy=false;G.status=G.th.mine==='th'?'あなたの玉に詰めろ。受けるか、先に詰ませよう':(G.th.mine==='check'?'王手されている':'あなたの番');renderPlay();
+    G.busy=false;G.status=r.mate?`相手玉に${r.mate}手詰みがある。ヒントで確認できる`:G.pre.lost?'どう受けても詰む（必至）。王手の連続で逆転を狙うしかない':G.th.mine==='th'?'あなたの玉に詰めろ。受けるか、先に詰ませよう':(G.th.mine==='check'?'王手されている':'あなたの番');renderPlay();
     if(G.th.mine==='th'&&was!=='th')PB.stamp('詰めろ','warn');});}
 function onUserMove(m){if(G.busy||G.state!=='play')return;const tok=G.tok;const pre=G.pre;const before=toSfen(G.pos);
   const mover=G.pos.side;const ja=moveText(m,mover,lastTo());make(G.pos,m);
   const h={sfen:before,m,ja,side:mover,user:true,pre};G.hist.push(h);G.busy=true;G.status='指し手を評価中';renderPlay(mvInfo(m,mover));PB.checkFx();
   const d=Math.max(1,(pre&&pre.depth?pre.depth:2)-1);
-  ask('score',{sfen:toSfen(G.pos),d,t:1200}).then(r=>{if(tok!==G.tok)return;const us=r.score;
-    let loss=pre&&pre.move?pre.score-us:0;if(pre&&pre.move&&usi(pre.move)===usi(m))loss=0;if(us>=MATE-500)loss=0;loss=Math.max(0,loss);
-    h.loss=loss;h.grade=gradeOf(loss);h.evalS=toS(us,mover);h.missedMate=pre&&pre.score>=MATE-500&&us<MATE-500;
+  judgeMove(toSfen(G.pos),m,pre,d,1200,()=>{if(tok===G.tok){G.status='詰めろの効果を検証中';renderPlay();}}).then(J=>{if(tok!==G.tok)return;const us=J.us,loss=J.loss;
+    h.loss=loss;h.grade=gradeOf(loss);h.evalS=toS(us,mover);h.missedMate=pre&&pre.score>=MATE-500&&us<MATE-500;h.why=J.why;
     if(pre&&pre.move&&usi(pre.move)!==usi(m)){const bp=parseSfen(before);pre.move.zoneOpt=zoneOptOf(bp,pre.move);h.bestJa=moveText(pre.move,mover,G.hist.length>1?G.hist[G.hist.length-2].m.to:-1);h.best=pre.move;}
     h.fresh=true;const big=h.grade==='best'||h.grade==='bad';if(big)PB.bigFx(h.grade,m.to);if(checkEnd())return;
-    ask('threat',{sfen:toSfen(G.pos),sw:true,ply:5,t:450}).then(t=>{if(tok!==G.tok)return;h.th=!!t.u;G.th={mine:null,theirs:t.u?'th':null};
-      if(t.u){setTimeout(()=>PB.stamp('詰めろ','ok'),big?1100:0);chime(true);}setTimeout(cpuTurn,big?900:0);});});}
+    h.th=J.th;G.th={mine:null,theirs:J.th?'th':null};renderPlay();
+    if(J.th&&!J.oppMate){setTimeout(()=>PB.stamp('詰めろ','ok'),big?1100:0);chime(true);}setTimeout(cpuTurn,big?900:0);});}
+// 指し手の採点。詰み・詰めろの判定と食い違わないよう補正し、理由（why）を添える
+function judgeMove(after,m,pre,d,t,onVerify){
+  const lossOf=v=>{if(!pre||!pre.move||usi(pre.move)===usi(m)||v>=MATE-500)return 0;return Math.max(0,pre.score-v);};
+  const fm=pre&&pre.mate>1&&usi(pre.move)!==usi(m)?ask('forced',{sfen:after,ply:pre.mate,t:900}):Promise.resolve({ok:false});
+  return Promise.all([ask('score',{sfen:after,d,t}),ask('threat',{sfen:after,sw:false,ply:5,t:450}),ask('threat',{sfen:after,sw:true,ply:5,t:450}),fm]).then(([r,om,mt,f])=>{
+    const J={th:!!mt.u,oppMate:om.u?om.ply:0,us:r.score};
+    if(f.ok){J.us=MATE-f.ply-1;J.loss=0;J.why='最善手とは別の手順だが、詰みは続いている。';return J;}
+    if(om.u){J.us=Math.min(r.score,-(MATE-om.ply-1));
+      J.why=pre&&pre.lost?'もともとどう受けても詰む局面だった（最善手でも詰みを先に延ばすだけ）。':J.th?`詰めろはかかっているが、相手玉より先にあなたの玉が${om.ply}手で詰む（速度負け）。`:`この手のあと、あなたの玉に${om.ply}手詰みが残る。詰めろを受ける手が必要だった。`;}
+    J.loss=lossOf(J.us);
+    if(!J.th||om.u||J.loss<=40)return J;
+    // 詰めろをかけた手が低く出た：探索が浅く詰めろの価値を見落とした可能性があるので、相手の最善の受けまで進めて測り直す
+    if(onVerify)onVerify();
+    return ask('best',{sfen:after,d:12,t:1200}).then(b=>{const q=parseSfen(after);const rm=b.u&&findMove(q,b.u);if(!rm)return J;
+      const p0=clonePos(q);rm.zoneOpt=zoneOptOf(p0,rm);const rja=moveText(rm,p0.side,m.to),rt=explainMove(p0,rm);make(q,rm);
+      return ask('best',{sfen:toSfen(q),d:12,t:1200}).then(c=>{const v=c.score;const l2=lossOf(v);
+        if(l2<J.loss){J.loss=l2;J.us=v;}
+        if(gradeOf(J.loss)==='dub'||gradeOf(J.loss)==='bad')J.why=`詰めろにはなっているが、相手は${rja}（${tagTxt(rt)}）と受けられる。受けたあとの形勢で比べると最善手に及ばない。`;
+        else if(l2<lossOf(r.score))J.why=`詰めろで相手に受けを強いる手。相手の最善の応手${rja}まで読んで評価した。`;
+        return J;});});});}
 function checkEnd(){const n=legalMoves(G.pos).length;
   if(n===0){const winner=G.pos.side^1;G.result={winner,why:'詰み'};G.state='end';G.busy=false;G.status='';G.showBest=false;renderPlay();
     setTimeout(()=>{if(winner===G.side){chime(true);for(let i=0;i<4;i++)setTimeout(()=>PB.burst(Math.floor(Math.random()*81),20),i*220);}},900);return true;}
@@ -1332,12 +1372,14 @@ function explainMove(p0,m){const p=clonePos(p0);const side=p.side,opp=side^1;con
   unmake(p,m);
   if(!tags.some(t=>t[0]!=='prep'))tags.push(['prep','次の狙いに備える準備の一手']);
   return tags;}
+const tagTxt=tags=>tags.map(t=>t[1]).join('・');
 const tagKind=tags=>{if(tags.some(t=>t[0]==='mate'))return ['mate','詰み'];const a=tags.some(t=>t[0]==='atk'),d=tags.some(t=>t[0]==='def');return a&&d?['both','攻防']:a?['atk','攻め']:d?['def','守り']:['prep','準備'];};
 // ---- 復習：最初の1手 → 続きの手順（最大 SEQN 手先まで CPU と応酬） ----
 const SEQN=7;
 function nextReview(){G.tok++;const d=dueList();RV.q=d[0]||null;RV.state='ask';RV.try=null;RV.loss=0;RV.line=[];RV.ph=null;RV.miss=null;RV.pre=null;
   if(RV.q){RV.pos=parseSfen(RV.q.sfen);RV.prevTo=RV.q.prev;RV.side=RV.pos.side;RV.mat0=material(RV.pos,RV.side);}renderPlay();}
-function rvPush(p0,m,user,o={}){const side=p0.side;const e=Object.assign({ja:moveText(m,side,RV.prevTo),user,tags:explainMove(p0,m),m},o);RV.line.push(e);RV.prevTo=m.to;return e;}
+function rvPush(p0,m,user,o={}){const side=p0.side;const e=Object.assign({ja:moveText(m,side,RV.prevTo),user,tags:explainMove(p0,m),m},o);
+  const pv=RV.line[RV.line.length-1];if(user&&pv&&!pv.user&&pv.th&&!e.tags.some(t=>t[0]==='mate'))e.tags.unshift(['def','詰めろを受ける']);RV.line.push(e);RV.prevTo=m.to;return e;}
 function rvMove(m){if(RV.state==='seq'){rvSeqMove(m);return;}if(RV.state!=='ask')return;const q=RV.q,u=usi(m),tok=G.tok,side=RV.pos.side;const p0=clonePos(RV.pos);
   RV.try={m,ja:moveText(m,side,q.prev),p0};make(RV.pos,m);RV.state='busy';renderPlay(mvInfo(m,side));
   if(u===q.best){rvJudge(true,0);return;}
@@ -1356,17 +1398,16 @@ function rvThreat(e,tok){if(e.tags.some(t=>t[0]==='mate'))return Promise.resolve
   return ask('threat',{sfen:toSfen(RV.pos),sw:true,ply:5,t:450}).then(t=>{if(tok!==G.tok||!t.u)return;e.tags.push([e.user?'atk':'atk',e.user?'詰めろをかける':'詰めろ（受けないと詰む）']);e.th=true;});}
 function rvSeqOver(){return RV.line.length>=SEQN||!legalMoves(RV.pos).length;}
 function rvOpp(){const tok=G.tok;if(rvSeqOver()){rvDone();return;}RV.ph='wait';RV.status='相手の応手を読んでいる';renderPlay();const t0=Date.now();
-  ask('think',{sfen:toSfen(RV.pos),d:12,t:1000}).then(r=>{if(tok!==G.tok)return;const m=r.u&&findMove(RV.pos,r.u);if(!m){rvDone();return;}
+  ask('best',{sfen:toSfen(RV.pos),d:12,t:1000}).then(r=>{if(tok!==G.tok)return;const m=r.u&&findMove(RV.pos,r.u);if(!m){rvDone();return;}
     setTimeout(()=>{if(tok!==G.tok)return;const p0=clonePos(RV.pos);m.zoneOpt=zoneOptOf(p0,m);const e=rvPush(p0,m,false,{ev:-r.score});make(RV.pos,m);renderPlay(mvInfo(m,p0.side));PB.checkFx();
       rvThreat(e,tok).then(()=>{if(tok!==G.tok)return;if(rvSeqOver()){rvDone();return;}rvUserTurn();});},Math.max(0,600-(Date.now()-t0)));});}
 function rvUserTurn(){const tok=G.tok;RV.ph='wait';RV.status='局面を解析中';renderPlay();
-  ask('think',{sfen:toSfen(RV.pos),d:12,t:1100}).then(r=>{if(tok!==G.tok)return;RV.pre={move:r.u?findMove(RV.pos,r.u):null,score:r.score,depth:r.depth};RV.ph='user';RV.status='';renderPlay();});}
+  ask('best',{sfen:toSfen(RV.pos),d:12,t:1100}).then(r=>{if(tok!==G.tok)return;RV.pre={move:r.u?findMove(RV.pos,r.u):null,score:r.score,depth:r.depth,mate:r.mate,lost:r.lost||r.score<=-(MATE-500)};RV.ph='user';RV.status='';renderPlay();});}
 function rvSeqMove(m){if(RV.ph!=='user')return;const tok=G.tok,pre=RV.pre,p0=clonePos(RV.pos),side=p0.side;
   make(RV.pos,m);RV.ph='wait';RV.status='指し手を評価中';renderPlay(mvInfo(m,side));PB.checkFx();
-  ask('score',{sfen:toSfen(RV.pos),d:Math.max(1,(pre&&pre.depth||2)-1),t:1000}).then(r=>{if(tok!==G.tok)return;const us=r.score;
-    let loss=pre&&pre.move?pre.score-us:0;if(pre&&pre.move&&usi(pre.move)===usi(m))loss=0;if(us>=MATE-500)loss=0;loss=Math.max(0,loss);
-    if(loss<=80||!pre||!pre.move){const e=rvPush(p0,m,true,{res:'ok',ev:us});chime(true);rvThreat(e,tok).then(()=>{if(tok===G.tok)rvOpp();});return;}
-    const b=pre.move;b.zoneOpt=zoneOptOf(p0,b);RV.miss={m,ja:moveText(m,side,RV.prevTo),loss,best:b,bestJa:moveText(b,side,RV.prevTo),bestTags:explainMove(p0,b),p0};
+  judgeMove(toSfen(RV.pos),m,pre,Math.max(1,(pre&&pre.depth||2)-1),1000,()=>{if(tok===G.tok){RV.status='詰めろの効果を検証中';renderPlay();}}).then(J=>{if(tok!==G.tok)return;const us=J.us,loss=J.loss;
+    if(loss<=80||!pre||!pre.move){const e=rvPush(p0,m,true,{res:'ok',ev:us});if(J.th&&!J.oppMate){e.tags.push(['atk','詰めろをかける']);e.th=true;}chime(true);(e.th?Promise.resolve():rvThreat(e,tok)).then(()=>{if(tok===G.tok)rvOpp();});return;}
+    const b=pre.move;b.zoneOpt=zoneOptOf(p0,b);RV.miss={m,ja:moveText(m,side,RV.prevTo),loss,why:J.why,best:b,bestJa:moveText(b,side,RV.prevTo),bestTags:explainMove(p0,b).concat(pre.mate>1?[['mate',`${pre.mate}手詰めの初手`]]:[]),p0};
     RV.pos=p0;RV.ph='miss';chime(false);renderPlay();});}
 function rvUseBest(){const x=RV.miss;if(!x)return;const tok=G.tok;RV.miss=null;RV.pos=clonePos(x.p0);make(RV.pos,x.best);
   const e=rvPush(x.p0,x.best,true,{res:'miss',tried:x.ja,ev:RV.pre?RV.pre.score:null});renderPlay(mvInfo(x.best,x.p0.side));PB.checkFx();rvThreat(e,tok).then(()=>{if(tok===G.tok)rvOpp();});}
@@ -1398,7 +1439,6 @@ function renderReview(mv){const P=$('#playPanel');const q=RV.q;const all=syAll('
   const lastTo=RV.line.length?RV.line[RV.line.length-1].m.to:q.prev;
   PB.set(RV.pos,{flip:side===1,last:RV.state==='ng'?q.prev:lastTo,move:mv,arrows:ar,interactive:RV.state==='ask'||(RV.state==='seq'&&RV.ph==='user'),userSide:side});
   const days=ms=>ms<864e5?'少し後':Math.round(ms/864e5)+'日後';
-  const tagTxt=tags=>tags.map(t=>t[1]).join('・');
   let fbh='';
   if(RV.state==='busy')fbh=`<div class="status"><span class="dots"><i></i><i></i><i></i></span>${RV.try.ja} を評価中</div>`;
   else if(RV.state==='ok')fbh=`<div class="fb ok"><b class="h">正解</b><b>${RV.try.ja}</b>　${tagTxt(RV.line[0].tags)}。${usi(RV.try.m)!==q.best?`最善手 ${q.bestJa} とほぼ同等の手。`:''}<p class="lbl" style="margin:6px 0 0">次回は${days(RVD[RV.box])}に出題する。この先の攻め方・守り方も続けて確認しよう。</p></div>`;
@@ -1408,8 +1448,8 @@ function renderReview(mv){const P=$('#playPanel');const q=RV.q;const all=syAll('
   if(RV.state==='seq'||RV.line.length){
     let cur='';
     if(RV.state==='seq'){
-      if(RV.ph==='user')cur=`<div class="bstep"><span class="k">あなたの番（${RV.line.length+1}手目）</span><span class="ins">次の一手を指そう</span><span class="why">${(()=>{const l=RV.line[RV.line.length-1];return l&&!l.user?`相手の狙いは「${tagTxt(l.tags)}」。${l.th?'詰めろなので、まず受けを考えよう。':'これにどう対応するか、攻め合いに出るかを考えよう。'}`:'';})()}</span></div>`;
-      else if(RV.ph==='miss'&&RV.miss)cur=`<div class="fb ng"><b class="h">惜しい</b><b>${RV.miss.ja}</b> は最善手より ${RV.miss.loss>9000?'大きく':Math.round(RV.miss.loss)+' '}劣る。最善手は <b>${RV.miss.bestJa}</b>（青の矢印）で、狙いは「${tagTxt(RV.miss.bestTags)}」。<div class="row"><button class="btn pri" id="sqBest">最善手で進める</button><button class="btn" id="sqRetry">もう一度考える</button></div></div>`;
+      if(RV.ph==='user')cur=`<div class="bstep"><span class="k">あなたの番（${RV.line.length+1}手目）</span><span class="ins">次の一手を指そう</span><span class="why">${(()=>{const l=RV.line[RV.line.length-1];return l&&!l.user?`相手の狙いは「${tagTxt(l.tags)}」。${RV.pre&&RV.pre.mate?'相手玉に詰みがある。王手で寄せ切ろう。':RV.pre&&RV.pre.lost?'どう受けても詰む局面。せめて最長の受けを探そう。':l.th?'詰めろなので、まず受けを考えよう。':'これにどう対応するか、攻め合いに出るかを考えよう。'}`:'';})()}</span></div>`;
+      else if(RV.ph==='miss'&&RV.miss)cur=`<div class="fb ng"><b class="h">惜しい</b><b>${RV.miss.ja}</b> は最善手より ${RV.miss.loss>9000?'大きく':Math.round(RV.miss.loss)+' '}劣る。${RV.miss.why||''}最善手は <b>${RV.miss.bestJa}</b>（青の矢印）で、狙いは「${tagTxt(RV.miss.bestTags)}」。<div class="row"><button class="btn pri" id="sqBest">最善手で進める</button><button class="btn" id="sqRetry">もう一度考える</button></div></div>`;
       else if(RV.ph==='wait')cur=`<div class="status"><span class="dots"><i></i><i></i><i></i></span>${RV.status||''}</div>`;
       else if(RV.ph==='done')cur=seqSummary();}
     seq=`<div class="ana still"><div class="anh"><b>続きの手順</b><span class="lbl">${SEQN}手先まで・攻めと守りの狙い</span></div>${seqHTML()}${cur}</div>`;}
@@ -1421,6 +1461,7 @@ function renderReview(mv){const P=$('#playPanel');const q=RV.q;const all=syAll('
 function gradeCard(h,anim){if(!h)return `<div class="grade empty">あなたの指し手の評価がここに出る。</div>`;
   const [gl,gc]=GR[h.grade];let d=`評価値 ${fmtEval(h.evalS)}（${evalLabel(h.evalS)}）`;
   let extra='';if(h.missedMate)extra='<div class="gd">詰みを逃した</div>';
+  if(h.why)extra+=`<div class="gd">${h.why}</div>`;
   if(h.best)extra+=`<div class="gd">最善手は <b>${h.bestJa}</b>（差 ${h.loss>9000?'大':'−'+Math.round(h.loss)}）</div>`;
   return `<div class="grade ${h.grade}${anim?' anim':''}" style="border-left-color:${gc}"><span class="gw" style="color:${gc}">${gl}</span><span class="gm">${h.ja}</span><span class="gd">${d}</span>${extra?`<span></span><div>${extra}</div>`:''}</div>`;}
 function evalGraph(){const n0=G.hist.length;const vals=[0].concat(G.hist.map(h=>h.evalS??0));
