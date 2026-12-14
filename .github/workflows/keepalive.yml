@@ -1,0 +1,38 @@
+# Supabase 無料プランの自動一時停止（一定期間アクセスがないと停止）を防ぐため、
+# 定期的に軽い REST リクエストを送る。
+# 必要な Secrets: SUPABASE_URL, SUPABASE_ANON_KEY
+name: Supabase keepalive
+
+on:
+  schedule:
+    - cron: "0 3 * * 1,4" # 毎週 月・木 12:00 JST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping Supabase REST API
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPABASE_URL}" ] || [ -z "${SUPABASE_ANON_KEY}" ]; then
+            echo "::error::Secrets SUPABASE_URL / SUPABASE_ANON_KEY are not set"
+            exit 1
+          fi
+          status="$(curl -sS -o /dev/null -w '%{http_code}' \
+            --retry 3 --retry-delay 10 --max-time 30 \
+            "${SUPABASE_URL%/}/rest/v1/progress?select=key&limit=1" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}")"
+          echo "HTTP ${status}"
+          if [ "${status}" != "200" ]; then
+            echo "::error::Supabase returned HTTP ${status} (project may be paused)"
+            exit 1
+          fi
